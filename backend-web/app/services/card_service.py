@@ -479,7 +479,7 @@ class CardService:
         enabled: bool = True,
         delay_seconds: int = 0,
         use_no_logistics_form: bool = False,
-        send_text_after_form: bool = False,
+        send_text_after_form: Optional[bool] = None,
         price: Optional[str] = None,
         is_dockable: bool = False,
         fee_payer: Optional[str] = None,
@@ -506,6 +506,8 @@ class CardService:
         if duplicate_msg:
             raise ValueError(duplicate_msg)
 
+        if send_text_after_form is None:
+            send_text_after_form = use_no_logistics_form and card_type == "text"
         if send_text_after_form and (not use_no_logistics_form or card_type != "text"):
             raise ValueError("补发纯文字需使用固定文字卡券并开启无需邮寄凭证")
         if use_no_logistics_form and card_type != "text":
@@ -639,7 +641,7 @@ class CardService:
         enabled: bool = True,
         delay_seconds: int = 0,
         use_no_logistics_form: bool = False,
-        send_text_after_form: bool = False,
+        send_text_after_form: Optional[bool] = None,
         price: Optional[str] = None,
         is_dockable: bool = False,
         fee_payer: Optional[str] = None,
@@ -659,6 +661,8 @@ class CardService:
         Returns:
             {"card_id": 新建卡券ID, "bindCount": 绑定商品数}
         """
+        if send_text_after_form is None:
+            send_text_after_form = use_no_logistics_form and card_type == "text"
         if send_text_after_form and (not use_no_logistics_form or card_type != "text"):
             raise ValueError("补发纯文字需使用固定文字卡券并开启无需邮寄凭证")
         if use_no_logistics_form and card_type != "text":

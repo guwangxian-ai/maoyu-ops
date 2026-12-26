@@ -6,8 +6,9 @@ from playwright.async_api import async_playwright, expect
 
 async def main():
     site=Path('/site');evidence=Path('/evidence');evidence.mkdir(exist_ok=True)
-    state={'receipt':'unknown','retries':0,'save':None,'error':False};errors=[]
+    state={'receipt':'unknown','retries':0,'sends':0,'save':None,'error':False};errors=[]
     def receipt():
+        if state['receipt'] is None: return None
         return {'state':state['receipt'],'attempts':1,'reason':'模拟回执超时，请先核对聊天' if state['receipt']=='unknown' else None,
                 'confirmed_at':'2026-11-06T12:00:00','updated_at':'2026-11-06T12:01:00','can_retry':state['receipt']=='failed',
                 'history':[{'number':1,'mid':'fixture-mid','state':state['receipt'],'started_at':'2026-11-06T12:00:00','finished_at':'2026-11-06T12:01:00'}]}
@@ -22,6 +23,8 @@ async def main():
             if p.endswith('/auth/verify'):data={'authenticated':True,'user_id':1,'username':'isolated','is_admin':True}
             elif p.endswith('/orders/test-order/delivery-text/retry'):
                 state['retries']+=1;state['receipt']='pending';data={'success':True,'data':receipt()}
+            elif p.endswith('/orders/test-order/delivery-text/send'):
+                state['sends']+=1;state['receipt']='pending';data={'success':True,'data':receipt()}
             elif p.endswith('/orders/test-order'):data={'success':False,'message':'模拟读取失败'} if state['error'] else {'success':True,'data':order()}
             elif p.endswith('/orders'):data={'success':True,'data':[order()],'total':1,'page':1,'page_size':20,'total_pages':1}
             elif p.endswith('/cards/1') and m=='PUT':
@@ -48,6 +51,11 @@ async def main():
         await expect(panel).to_be_visible();await expect(panel.get_by_role('button',name='重试文字发送')).to_have_count(0)
         await expect(panel.get_by_text('发送结果待核实 · 已尝试 1 次')).to_be_visible()
         await page.screenshot(path=str(evidence/'delivery-unknown-desktop.png'),full_page=True)
+        state['receipt']=None;await panel.get_by_role('button',name='刷新记录').click()
+        await panel.get_by_role('button',name='补发原凭证文字').click()
+        await expect(panel.get_by_text('等待发送 · 已尝试 1 次')).to_be_visible()
+        assert state['sends']==1
+        await expect(panel.get_by_role('button',name='补发原凭证文字')).to_have_count(0)
         state['receipt']='failed';await panel.get_by_role('button',name='刷新记录').click()
         await panel.get_by_role('button',name='重试文字发送').click()
         await expect(panel.get_by_text('等待发送 · 已尝试 1 次')).to_be_visible();assert state['retries']==1
@@ -67,9 +75,12 @@ async def main():
             if state['save']:break
             await asyncio.sleep(.1)
         assert state['save']['send_text_after_form'] and state['save']['use_no_logistics_form']
+        await page.get_by_role('button',name='新建卡券',exact=True).click()
+        await page.get_by_label('填写到无需邮寄凭证',exact=False).check()
+        await expect(page.get_by_label('发货成功后补发纯文字',exact=False)).to_be_checked()
         assert not errors,errors
         await browser.close()
     print(json.dumps({'passed':True,'desktop':[1365,900],'mobile':[390,844],
-        'states':['unknown_no_retry','failed_retry','pending','success','read_error','card_switch_save'],
+        'states':['unknown_no_retry','historical_copy_create_once','failed_retry','pending','success','read_error','card_switch_save','new_credential_defaults_to_text'],
         'retry_requests':state['retries'],'page_errors':errors,'production_requests':0}))
 if __name__=='__main__':asyncio.run(main())

@@ -33,7 +33,7 @@ export function AuthFooterAdSettingsCard({ settings, saving, onChange, onSave }:
           <textarea
             value={settings['auth.footer_ad_html']}
             onChange={(event) => onChange('auth.footer_ad_html', event.target.value)}
-            placeholder="请输入底部广告 HTML"
+            placeholder="留空不展示；需要时再填写底部广告 HTML"
             rows={5}
             className="input-ios min-h-[132px] resize-y"
           />

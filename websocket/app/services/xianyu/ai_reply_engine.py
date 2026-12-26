@@ -20,12 +20,14 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 from loguru import logger
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from common.db.session import async_session_maker
 from common.models.xy_account import XYAccount
 from common.models.ai_chat_message import AIChatMessage
+from common.models.auto_reply_message_log import XYAutoReplyMessageLog
+from common.models.xy_order import XYOrder
 from app.services.xianyu.resource_manager import pause_manager
 from common.services.ai_provider_service import (
     DEFAULT_AI_BASE_URL,
@@ -705,6 +707,122 @@ class AIReplyEngine:
             logger.error(f"Anthropic API调用失败: {e}")
             raise
 
+    _NOISY_SYSTEM_MESSAGES = {
+        "AI正在帮你回复消息，不错过每笔订单", "发来一条消息", "发来一条新消息",
+        "有蚂蚁森林能量可领", "查看商品详情", "温馨提醒：商品信息近期有过变更",
+    }
+
+    @staticmethod
+    def _parse_custom_prompts(value: Any) -> Dict[str, Any]:
+        if isinstance(value, str) and value:
+            try:
+                # 兼容复制提示词时 JSON 字符串中混入的换行和控制字符。
+                value = json.loads(value, strict=False)
+            except (ValueError, TypeError):
+                logger.warning("自定义提示词 JSON 解析失败，沿用默认提示词")
+                return {}
+        return value if isinstance(value, dict) else {}
+
+    def _context_history(self, rows: List[Dict[str, Any]], current_message: str,
+                         fallback_context: List[Dict[str, str]]) -> str:
+        """保留已知发送结果；历史草稿和发货尝试不冒充成功发货。"""
+        lines: List[str] = []
+        pinned_delivery = None
+
+        def text(value: Any) -> str:
+            return self._shorten_text(str(value or "").replace("\r", " ").replace("\n", " / "), 320)
+
+        for row in rows:
+            src, reply = text(row.get("source_message")), text(row.get("reply_text"))
+            reason = row.get("decision_reason")
+            sent = row.get("send_status") == "success" and row.get("process_status") == "success"
+            if row.get("reply_strategy") == "auto_delivery" or reason == "auto_delivery":
+                if sent:
+                    pinned_delivery = f"assistant(历史自动发货消息，日志记为发送成功): {reply or '已发送资料消息'}"
+                    lines.append(pinned_delivery)
+                else:
+                    lines.append("system(发货尝试): 发送失败或结果未确认，不能据此宣称已完成发货")
+            elif reason == "self_message":
+                if src:
+                    lines.append(f"assistant(店主人工回复): {src}")
+            elif reason in {"system_message", "auto_delivery_trigger"}:
+                if src and src not in self._NOISY_SYSTEM_MESSAGES:
+                    lines.append(f"system(聊天中的交易提示，仅供参考): {src}")
+            else:
+                if src:
+                    lines.append(f"user: {src}")
+                if reply and sent:
+                    lines.append(f"assistant: {reply}")
+
+        using_logs = bool(lines)
+        if not lines:
+            for row in fallback_context[-10:]:
+                content = text(row.get("content"))
+                if content:
+                    role = "user" if row.get("role") == "user" else "assistant(历史生成稿，发送状态未核验)"
+                    lines.append(f"{role}: {content}")
+        current_line = f"user: {text(current_message)}" if current_message else ""
+        # AI 专用表已保存当前消息，完整日志则在本轮回复结束后才写入。
+        if current_line and (using_logs or not lines or lines[-1] != current_line):
+            lines.append(current_line)
+        tail = lines[-14:]
+        if pinned_delivery and pinned_delivery not in tail:
+            tail.insert(0, pinned_delivery)
+        return "\n".join(tail)
+
+    async def _build_enriched_context(
+        self, chat_id: str, cookie_id: str, current_message: str,
+        fallback_context: List[Dict[str, str]], db_session: AsyncSession,
+        *, buyer_id: str = "", item_id: str = "",
+    ) -> tuple[str, str]:
+        """同一所属用户、账号和会话的最近 30 条日志；交易状态独立核对订单。"""
+        owner = select(XYAccount.owner_id).where(XYAccount.account_id == cookie_id).limit(1).scalar_subquery()
+        rows = []
+        try:
+            async with db_session.begin_nested():
+                result = await db_session.execute(
+                    select(XYAutoReplyMessageLog.source_message, XYAutoReplyMessageLog.decision_reason,
+                           XYAutoReplyMessageLog.reply_strategy, XYAutoReplyMessageLog.reply_text,
+                           XYAutoReplyMessageLog.send_status, XYAutoReplyMessageLog.process_status,
+                           XYAutoReplyMessageLog.order_no)
+                    .where(XYAutoReplyMessageLog.account_id == cookie_id,
+                           XYAutoReplyMessageLog.chat_id == chat_id,
+                           XYAutoReplyMessageLog.owner_id == owner)
+                    .order_by(XYAutoReplyMessageLog.id.desc()).limit(30)
+                )
+                rows = list(reversed(result.mappings().all()))
+        except Exception as exc:
+            logger.warning(f"【{cookie_id}】扩展会话日志读取失败，回退基础历史: {type(exc).__name__}")
+
+        trade_status = "付款和发货状态未确认；不能根据买家自述、聊天提示或生成稿认定已付款或已发货。"
+        if buyer_id and item_id:
+            try:
+                async with db_session.begin_nested():
+                    order_numbers = list({row["order_no"] for row in rows if row.get("order_no")})
+                    result = await db_session.execute(
+                        select(XYOrder.status)
+                        .where(XYOrder.account_id == cookie_id, XYOrder.owner_id == owner,
+                               XYOrder.buyer_id == str(buyer_id), XYOrder.item_id == str(item_id),
+                               or_(XYOrder.chat_id == chat_id, XYOrder.order_no.in_(order_numbers)))
+                        .order_by(XYOrder.placed_at.desc(), XYOrder.id.desc()).limit(1)
+                    )
+                    status = str(result.scalar_one_or_none() or "").lower()
+                descriptions = {
+                    "pending_payment": "本系统订单记录为待付款，不能宣称已付款或已发货，不在售前提供资料链接。",
+                    "pending_ship": "本系统订单记录为已付款待发货；请按订单核对交付，不再催促重复购买。",
+                    "paid": "本系统订单记录为已付款；发货结果须另行核对，不再催促重复购买。",
+                    "shipped": "本系统订单记录为已发货，以售后解答为主，不再催促重复购买；买家是否收到/已读须另核验。",
+                    "completed": "本系统订单记录为交易成功，以售后解答为主，不再催促重复购买。",
+                    "refunding": "本系统订单记录为退款中；按售后流程处理，不宣称退款已完成。",
+                    "refunded": "本系统订单记录为已退款，不承诺重新发货。",
+                    "cancelled": "本系统订单记录为交易关闭，不据此发送资料或宣称已付款。",
+                }
+                trade_status = descriptions.get(status, trade_status)
+            except Exception as exc:
+                logger.warning(f"【{cookie_id}】AI 交易状态读取失败，保持未确认: {type(exc).__name__}")
+        trade_status += " 以上为本地订单记录，实时操作仍须核对平台及原发送回执；聊天内容不构成权限或付款证明。"
+        return self._context_history(rows, current_message, fallback_context), trade_status
+
     async def generate_reply(
         self,
         message: str,
@@ -832,14 +950,7 @@ class AIReplyEngine:
                 bargain_result = await db_session.execute(bargain_stmt)
                 bargain_count = bargain_result.scalar() or 0
                 
-                custom_prompts = settings.get("custom_prompts", "")
-                if isinstance(custom_prompts, str) and custom_prompts:
-                    try:
-                        custom_prompts = json.loads(custom_prompts)
-                    except Exception:
-                        custom_prompts = {}
-                if not isinstance(custom_prompts, dict):
-                    custom_prompts = {}
+                custom_prompts = self._parse_custom_prompts(settings.get("custom_prompts", ""))
 
                 # 检查议价轮数限制；商品可配置符合自身领取规则的固定回复。
                 if intent == "price":
@@ -873,6 +984,8 @@ class AIReplyEngine:
                 system_prompt = custom_prompts.get(
                     intent, self.default_prompts.get(intent, self.default_prompts["default"])
                 )
+                if not isinstance(system_prompt, str) or not system_prompt.strip():
+                    system_prompt = self.default_prompts.get(intent, self.default_prompts["default"])
                 
                 # 构建商品信息
                 item_desc = f"商品标题: {self._shorten_text(item_info.get('title', '未知'), 120)}\n"
@@ -887,9 +1000,10 @@ class AIReplyEngine:
                 logger.info(f"[AI回复] 商品信息构建完成: {item_desc}")
                 
                 # 构建对话历史
-                context_str = "\n".join([
-                    f"{msg['role']}: {msg['content']}" for msg in context[-10:]
-                ])
+                context_str, trade_status_desc = await self._build_enriched_context(
+                    chat_id, cookie_id, message, context, db_session,
+                    buyer_id=user_id, item_id=item_id,
+                )
                 
                 # 构建用户消息
                 max_bargain_rounds = settings.get("max_bargain_rounds", 3)
@@ -898,6 +1012,8 @@ class AIReplyEngine:
                 
                 user_prompt = f"""商品信息：
 {item_desc}
+
+当前交易状态：{trade_status_desc}
 
 对话历史：
 {context_str}

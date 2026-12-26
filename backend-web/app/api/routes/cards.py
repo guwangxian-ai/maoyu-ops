@@ -31,7 +31,7 @@ class CardCreate(BaseModel):
     enabled: Optional[bool] = True
     delay_seconds: Optional[int] = 0
     use_no_logistics_form: bool = False
-    send_text_after_form: bool = False
+    send_text_after_form: Optional[bool] = None
     price: Optional[str] = None  # 对接价格
     is_dockable: Optional[bool] = False  # 是否可对接
     fee_payer: Optional[str] = None  # 手续费支付方式：distributor/dealer
@@ -84,7 +84,7 @@ class BatchSaveCardRequest(BaseModel):
     enabled: Optional[bool] = True
     delay_seconds: Optional[int] = 0
     use_no_logistics_form: bool = False
-    send_text_after_form: bool = False
+    send_text_after_form: Optional[bool] = None
     price: Optional[str] = None  # 对接价格
     is_dockable: Optional[bool] = False  # 是否可对接
     fee_payer: Optional[str] = None  # 手续费支付方式：distributor/dealer

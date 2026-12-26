@@ -4,6 +4,12 @@
 
 平台订单获取用 `orders_fetch_xianyu_orders`，本地列表和详情用 `orders_list_orders/get_order_detail`。核对账号、订单号、商品和付款/发货/退款状态及获取时间；本地旧记录不能替代当前平台状态。分页、部分失败和范围限制要明确记录。
 
+### 人工全量补单
+
+`orders_fetch_xianyu_orders` 与网页获取订单共用人工全量入口，沿用 `delivery:read` 和现有 `body.cookie_id` 账号范围。它按平台 `totalCount` 扫描分页，首页全是旧订单、订单未变化或 `nextPage=false` 都不能使完整补单提前停止；后台定时任务继续使用原增量模式与页数上限。补单只同步订单，不发送卡券、不确认发货、不删除历史数据。
+
+读取 `data.scan_mode`、`data.scan_complete` 和 `data.account_results`。逐账号核对 `account_id`、`scan_complete`、`pages_fetched/pages_expected`、`failed/errors`；锁占用跳过、平台空异常页、分页失败、写入失败或显式页数上限导致范围不足时，不能报告完整补单。顶层 `success=true` 只表示接口返回；完整标记也仅表示本轮预期分页处理完成，不代表平台订单的不可变快照。保存本次范围和时间，部分失败先处理真实原因，不通过删除本地订单重拉。
+
 `orders_manual_delivery` 发送卡券与 `orders_no_logistics_delivery` 平台无物流确认是不同操作。先查既有发送/确认状态，再执行当前授权覆盖的动作；订单超时或结果不明先查原回执和最新订单，不能重复发卡。`orders_cancel_order` 取消订单需独立 `delivery:cancel:write` 和订单范围，不等于退款成功或删除历史。
 
 `auto_rate_get_auto_rate_config/update_auto_rate_config` 管理评价规则，`auto_rate_batch_rate_orders` 会对指定订单实际评价，需 `delivery:ratings:write`。`refund_cancel_get_refund_cancel_config/update_refund_cancel_config` 管理退款注销配置，`agree_deliver_get_agree_deliver_config/update_agree_deliver_config` 管理同意发货规则；先读原值再改并回读。配置这些规则不证明某笔退款、注销或同意动作已执行，也不提供任意退款接口。“不满意包退”文案不能冒充实际退款凭据。
@@ -41,6 +47,10 @@
 ## 凭证发货后补发纯文字
 
 固定文字卡券可同时开启 `use_no_logistics_form=true` 与 `send_text_after_form=true`：先把本单文字提交为无需邮寄凭证，平台明确成功后，再向订单买家的原会话发送一份纯文字。账号须开启自动确认发货，不能使用只发卡券或同意后发货模式。卡券开关使用 `cards_update_card`（`delivery:cards:write`）；普通聊天发卡保持原逻辑。开启只影响后续发货，不追发历史订单。
+
+本项目虚拟商品使用凭证交付时默认开启文字副本。新建固定文字卡券选择凭证模式且省略 `send_text_after_form` 时，服务端默认开启，显式 `false` 仍可关闭。编辑和复用旧卡券要分别检查，不能根据新建默认值推定历史卡券已开启。
+
+已发货或已完成订单缺少文字记录时，可以在当前补发授权内使用 `orders_send_delivery_text`（`delivery:orders:write`），只传订单号、稳定操作编号和确认。后端从本单保存的发货内容、原买家和原会话建立首份文字记录，必须与唯一启用的自有固定文字凭证卡券核对一致。缺少付款或会话信息、退款、卡券不匹配或已有相同聊天文字的发送记录时拒绝。已有文字副本则返回原状态。首次补发不重新发货、不取新卡、不增加卡券使用次数，随后查 `orders_get_delivery_text` 直到明确结果。该操作不自动追发其他历史订单。
 
 - 查询 `orders_get_delivery_text`（`delivery:read`）或订单详情的 `delivery_text`；订单列表也显示独立副本状态，不能混同原发货状态。查询结果包含本单完整内容、时间和逐次发送记录，保存到私有回执目录。
 - `pending` 尚未发送，账号恢复连接后队列自动处理；`sending` 正在等待平台响应；`success` 表示平台明确确认发送，不代表买家已读。`failed` 为明确拒绝/未发送；`unknown` 为超时、异常或发送中断，不能当失败重发。`shipping_unknown` 表示凭证结果未确认，不发送文字；`cancelled` 为开关、退款或订单身份变动后停止。

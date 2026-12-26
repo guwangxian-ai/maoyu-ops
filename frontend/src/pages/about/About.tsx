@@ -10,9 +10,9 @@
  */
 import { useCallback, useEffect, useState } from 'react'
 import {
-  ArrowUpCircle, BarChart3, Bell, Bot, Code, Github, Gift,
-  Globe, Loader2, MessageCircle, MessageSquare, RefreshCw, Truck, Cloud,
-  UserCheck, Users, X,
+  ArrowUpCircle, BarChart3, Bell, Bot, Code, Github,
+  Loader2, MessageSquare, RefreshCw, Truck,
+  UserCheck, X,
 } from 'lucide-react'
 import { getQrcodeUrl } from '@/api/settings'
 import { checkUpdate, type VersionCheckResult } from '@/api/version'
@@ -20,28 +20,19 @@ import { useUIStore } from '@/store/uiStore'
 import { useVersionStore } from '@/store/versionStore'
 import { UpdateModal } from './UpdateModal'
 
-const DEFAULT_QRCODE_URLS = {
-  wechat: 'https://xy.zhinianboke.com/static/qrcode/wechat-group.png',
-  qq: 'https://xy.zhinianboke.com/static/qrcode/qq-group.jpg',
-  wechat_official: 'https://xy.zhinianboke.com/static/qrcode/wechat-official-group.jpg',
-  telegram: 'https://xy.zhinianboke.com/static/qrcode/telegram-group.png',
-  reward: 'https://xy.zhinianboke.com/static/qrcode/reward-group.png',
-} as const
-
 export function About() {
   const { addToast } = useUIStore()
   // 版本号统一由 versionStore 提供，与侧边栏共享同一取值
   const { currentVersion, setCurrentVersion, fetchCurrentVersion } = useVersionStore()
 
   const [previewImage, setPreviewImage] = useState<string | null>(null)
-  const [totalUsers, setTotalUsers] = useState(0)
 
   // 群二维码
-  const [wechatQrcode, setWechatQrcode] = useState<string | null>(DEFAULT_QRCODE_URLS.wechat)
-  const [qqQrcode, setQqQrcode] = useState<string | null>(DEFAULT_QRCODE_URLS.qq)
-  const [wechatOfficialQrcode, setWechatOfficialQrcode] = useState<string | null>(DEFAULT_QRCODE_URLS.wechat_official)
-  const [telegramQrcode, setTelegramQrcode] = useState<string | null>(DEFAULT_QRCODE_URLS.telegram)
-  const [rewardQrcode, setRewardQrcode] = useState<string | null>(DEFAULT_QRCODE_URLS.reward)
+  const [wechatQrcode, setWechatQrcode] = useState<string | null>(null)
+  const [qqQrcode, setQqQrcode] = useState<string | null>(null)
+  const [wechatOfficialQrcode, setWechatOfficialQrcode] = useState<string | null>(null)
+  const [telegramQrcode, setTelegramQrcode] = useState<string | null>(null)
+  const [rewardQrcode, setRewardQrcode] = useState<string | null>(null)
 
   // 版本检测状态
   const [updateInfo, setUpdateInfo] = useState<VersionCheckResult | null>(null)
@@ -103,16 +94,6 @@ export function About() {
   }, [addToast, setCurrentVersion])
 
   useEffect(() => {
-    // 获取使用人数
-    fetch('/project-stats')
-      .then(res => res.ok ? res.json() : null)
-      .then(data => {
-        if (data?.total_users) {
-          setTotalUsers(data.total_users)
-        }
-      })
-      .catch(() => {})
-
     // 加载群二维码
     getQrcodeUrl('wechat').then(res => {
       if (res.success && res.data?.image_url) {
@@ -178,12 +159,6 @@ export function About() {
               <span>上游更新 v{updateInfo.remote_version}</span>
             </button>
           )}
-          {totalUsers > 0 && (
-            <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-gradient-to-r from-blue-500/10 to-cyan-500/10 text-blue-600 dark:from-blue-500/20 dark:to-cyan-500/20 dark:text-blue-400 border border-blue-200/50 dark:border-blue-500/30">
-              <Globe className="w-3.5 h-3.5" />
-              <span>上游项目 {totalUsers.toLocaleString()} 人使用</span>
-            </div>
-          )}
         </div>
         {/* 操作按钮 */}
         <div className="flex items-center justify-center gap-2 mt-3">
@@ -203,169 +178,27 @@ export function About() {
         </div>
       </div>
 
-      {/* Contact Groups */}
-      <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
-        <div className="vben-card">
-          <div className="vben-card-header">
-            <h2 className="vben-card-title">
-              <MessageCircle className="w-4 h-4 text-green-500" />
-              上游微信群
-            </h2>
-          </div>
-          <div className="vben-card-body text-center">
-            <div
-              className="w-[140px] h-[140px] mx-auto overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer transition-all duration-200 hover:scale-105 hover:shadow-lg hover:border-green-400"
-              onClick={() => wechatQrcode && setPreviewImage(wechatQrcode)}
-            >
-              {wechatQrcode ? (
-                <img
-                  src={wechatQrcode}
-                  alt="微信群二维码"
-                  className="w-full h-full object-cover object-center"
-                  onError={(e) => {
-                    (e.target as HTMLImageElement).style.display = 'none'
-                    const parent = (e.target as HTMLImageElement).parentElement
-                    if (parent) {
-                      parent.innerHTML = '<p class="text-slate-400 dark:text-slate-500 py-12 text-sm">二维码未配置</p>'
-                    }
-                  }}
-                />
-              ) : (
-                <p className="text-slate-400 dark:text-slate-500 py-14 text-sm">二维码未配置</p>
-              )}
+      {/* 仅显示店主已上传的联系方式，不提供上游二维码兜底。 */}
+      {[wechatQrcode, qqQrcode, wechatOfficialQrcode, telegramQrcode, rewardQrcode].some(Boolean) && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          {[
+            { title: '微信群', url: wechatQrcode, clear: () => setWechatQrcode(null) },
+            { title: 'QQ群', url: qqQrcode, clear: () => setQqQrcode(null) },
+            { title: '公众号', url: wechatOfficialQrcode, clear: () => setWechatOfficialQrcode(null) },
+            { title: 'Telegram', url: telegramQrcode, clear: () => setTelegramQrcode(null) },
+            { title: '赞赏码', url: rewardQrcode, clear: () => setRewardQrcode(null) },
+          ].filter(item => item.url).map(item => (
+            <div className="vben-card" key={item.title}>
+              <div className="vben-card-header"><h2 className="vben-card-title">{item.title}</h2></div>
+              <div className="vben-card-body text-center">
+                <button type="button" onClick={() => setPreviewImage(item.url)} aria-label={`查看${item.title}二维码`} className="rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2">
+                  <img src={item.url!} alt={`${item.title}二维码`} className="w-[140px] h-[140px] object-contain rounded-lg" onError={item.clear} />
+                </button>
+              </div>
             </div>
-            <p className="mt-3 text-sm text-slate-500 dark:text-slate-400">扫码加入微信交流群</p>
-          </div>
+          ))}
         </div>
-        <div className="vben-card">
-          <div className="vben-card-header">
-            <h2 className="vben-card-title">
-              <Users className="w-4 h-4 text-blue-500" />
-              上游QQ群
-            </h2>
-          </div>
-          <div className="vben-card-body text-center">
-            <div
-              className="w-[140px] h-[140px] mx-auto overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer transition-all duration-200 hover:scale-105 hover:shadow-lg hover:border-blue-400"
-              onClick={() => qqQrcode && setPreviewImage(qqQrcode)}
-            >
-              {qqQrcode ? (
-                <img
-                  src={qqQrcode}
-                  alt="QQ群二维码"
-                  className="w-full h-full object-cover object-center"
-                  onError={(e) => {
-                    (e.target as HTMLImageElement).style.display = 'none'
-                    const parent = (e.target as HTMLImageElement).parentElement
-                    if (parent) {
-                      parent.innerHTML = '<p class="text-slate-400 dark:text-slate-500 py-12 text-sm">二维码未配置</p>'
-                    }
-                  }}
-                />
-              ) : (
-                <p className="text-slate-400 dark:text-slate-500 py-14 text-sm">二维码未配置</p>
-              )}
-            </div>
-            <p className="mt-3 text-sm text-slate-500 dark:text-slate-400">扫码加入QQ交流群</p>
-          </div>
-        </div>
-        <div className="vben-card">
-          <div className="vben-card-header">
-            <h2 className="vben-card-title">
-              <MessageCircle className="w-4 h-4 text-green-600" />
-              上游公众号
-            </h2>
-          </div>
-          <div className="vben-card-body text-center">
-            <div
-              className="w-[140px] h-[140px] mx-auto overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer transition-all duration-200 hover:scale-105 hover:shadow-lg hover:border-green-500"
-              onClick={() => wechatOfficialQrcode && setPreviewImage(wechatOfficialQrcode)}
-            >
-              {wechatOfficialQrcode ? (
-                <img
-                  src={wechatOfficialQrcode}
-                  alt="微信公众号二维码"
-                  className="w-full h-full object-cover object-center"
-                  onError={(e) => {
-                    (e.target as HTMLImageElement).style.display = 'none'
-                    const parent = (e.target as HTMLImageElement).parentElement
-                    if (parent) {
-                      parent.innerHTML = '<p class="text-slate-400 dark:text-slate-500 py-12 text-sm">二维码未配置</p>'
-                    }
-                  }}
-                />
-              ) : (
-                <p className="text-slate-400 dark:text-slate-500 py-14 text-sm">二维码未配置</p>
-              )}
-            </div>
-            <p className="mt-3 text-sm text-slate-500 dark:text-slate-400">关注公众号发送 最新源码 获取最新代码</p>
-          </div>
-        </div>
-        <div className="vben-card">
-          <div className="vben-card-header">
-            <h2 className="vben-card-title">
-              <MessageCircle className="w-4 h-4 text-blue-400" />
-              上游 Telegram
-            </h2>
-          </div>
-          <div className="vben-card-body text-center">
-            <div
-              className="w-[140px] h-[140px] mx-auto overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer transition-all duration-200 hover:scale-105 hover:shadow-lg hover:border-blue-400"
-              onClick={() => telegramQrcode && setPreviewImage(telegramQrcode)}
-            >
-              {telegramQrcode ? (
-                <img
-                  src={telegramQrcode}
-                  alt="Telegram二维码"
-                  className="w-full h-full object-cover object-center"
-                  onError={(e) => {
-                    (e.target as HTMLImageElement).style.display = 'none'
-                    const parent = (e.target as HTMLImageElement).parentElement
-                    if (parent) {
-                      parent.innerHTML = '<p class="text-slate-400 dark:text-slate-500 py-12 text-sm">二维码未配置</p>'
-                    }
-                  }}
-                />
-              ) : (
-                <p className="text-slate-400 dark:text-slate-500 py-14 text-sm">二维码未配置</p>
-              )}
-            </div>
-            <p className="mt-3 text-sm text-slate-500 dark:text-slate-400">扫码加入Telegram群</p>
-          </div>
-        </div>
-        <div className="vben-card">
-          <div className="vben-card-header">
-            <h2 className="vben-card-title">
-              <Gift className="w-4 h-4 text-red-500" />
-              赞赏上游作者
-            </h2>
-          </div>
-          <div className="vben-card-body text-center">
-            <div
-              className="w-[140px] h-[140px] mx-auto overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer transition-all duration-200 hover:scale-105 hover:shadow-lg hover:border-red-400"
-              onClick={() => rewardQrcode && setPreviewImage(rewardQrcode)}
-            >
-              {rewardQrcode ? (
-                <img
-                  src={rewardQrcode}
-                  alt="赞赏码"
-                  className="w-full h-full object-cover object-center"
-                  onError={(e) => {
-                    (e.target as HTMLImageElement).style.display = 'none'
-                    const parent = (e.target as HTMLImageElement).parentElement
-                    if (parent) {
-                      parent.innerHTML = '<p class="text-slate-400 dark:text-slate-500 py-12 text-sm">赞赏码未配置</p>'
-                    }
-                  }}
-                />
-              ) : (
-                <p className="text-slate-400 dark:text-slate-500 py-14 text-sm">赞赏码未配置</p>
-              )}
-            </div>
-            <p className="mt-3 text-sm text-slate-500 dark:text-slate-400">如果觉得好用，请作者喝杯咖啡</p>
-          </div>
-        </div>
-      </div>
+      )}
 
       {/* Features */}
       <div className="vben-card">
@@ -450,15 +283,6 @@ export function About() {
         </div>
         <div className="vben-card-body">
           <div className="flex gap-3">
-            <a
-              href="https://pan.quark.cn/s/deaafecd8824"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-500 text-white hover:bg-blue-600 transition-colors text-sm"
-            >
-              <Cloud className="w-4 h-4" />
-              <span>上游 Windows 版</span>
-            </a>
             <a
               href="https://github.com/guwangxian-ai/maoyu-ops"
               target="_blank"

@@ -837,6 +837,7 @@ class OrderService:
         account,
         query_code: str = "ALL",
         max_pages: int | None = None,
+        force_full_scan: bool = False,
     ) -> dict:
         """获取闲鱼卖家已售订单并同步到数据库（账号级加锁入口）
 
@@ -850,6 +851,7 @@ class OrderService:
             query_code: 闲鱼订单查询类型，"ALL"=全部订单，"NOT_SHIP"=待发货订单
             max_pages: 最大拉取页数；None 表示按 totalCount 翻页直到结束，
                        传入正整数则最多只拉该页数（如待发货任务只拉 1 页）
+            force_full_scan: 人工补单完整扫描 totalCount，不因旧订单或 nextPage=false 早停
 
         Returns:
             { total_fetched, new_inserted, updated, failed, errors }
@@ -873,9 +875,13 @@ class OrderService:
                         'updated': 0,
                         'failed': 0,
                         'errors': ['账号同步锁被占用，已跳过'],
+                        'scan_mode': 'full' if force_full_scan else 'incremental',
+                        'scan_complete': False,
+                        'pages_fetched': 0,
+                        'pages_expected': None,
                     }
                 return await self._fetch_xianyu_orders_impl(
-                    account, query_code, max_pages
+                    account, query_code, max_pages, force_full_scan
                 )
         except Exception as e:
             # Redis 不可用等异常时降级为无锁执行，靠唯一约束兜底防止重复插入
@@ -884,7 +890,7 @@ class OrderService:
                 f"降级无锁执行（依赖唯一约束兜底）: {e}"
             )
             return await self._fetch_xianyu_orders_impl(
-                account, query_code, max_pages
+                account, query_code, max_pages, force_full_scan
             )
 
     async def _fetch_xianyu_orders_impl(
@@ -892,6 +898,7 @@ class OrderService:
         account,
         query_code: str = "ALL",
         max_pages: int | None = None,
+        force_full_scan: bool = False,
     ) -> dict:
         """获取闲鱼卖家已售订单并同步到数据库（实际实现，调用方需已持有账号锁）
         
@@ -900,6 +907,7 @@ class OrderService:
             query_code: 闲鱼订单查询类型，"ALL"=全部订单，"NOT_SHIP"=待发货订单
             max_pages: 最大拉取页数；None 表示按 totalCount 翻页直到结束，
                        传入正整数则最多只拉该页数（如待发货任务只拉 1 页）
+            force_full_scan: 完整扫描；仍遵守调用方显式的 max_pages 上限
             
         Returns:
             { total_fetched, new_inserted, updated, failed, errors }
@@ -912,6 +920,23 @@ class OrderService:
         updated = 0
         failed = 0
         errors = []
+        pages_fetched = 0
+        pages_expected = 0
+        finished = False
+
+        def sync_result() -> dict:
+            return {
+                'total_fetched': total_fetched,
+                'new_inserted': new_inserted,
+                'updated': updated,
+                'failed': failed,
+                'errors': errors,
+                'scan_mode': 'full' if force_full_scan else 'incremental',
+                'scan_complete': finished and not errors and failed == 0,
+                'pages_fetched': pages_fetched,
+                'pages_expected': pages_expected,
+            }
+
         try:
             first_page_data = await self._fetch_sold_orders_page(
                 cookies_str, 1, account_id=account.account_id, query_code=query_code
@@ -919,23 +944,11 @@ class OrderService:
         except Exception as e:
             errors.append(f"第1页请求失败: {str(e)}")
             logger.error(f"获取闲鱼订单第1页失败: {e}")
-            return {
-                'total_fetched': total_fetched,
-                'new_inserted': new_inserted,
-                'updated': updated,
-                'failed': failed,
-                'errors': errors,
-            }
+            return sync_result()
 
         if not first_page_data:
             errors.append("第1页返回空数据")
-            return {
-                'total_fetched': total_fetched,
-                'new_inserted': new_inserted,
-                'updated': updated,
-                'failed': failed,
-                'errors': errors,
-            }
+            return sync_result()
 
         if first_page_data.get('cookies_str') and first_page_data['cookies_str'] != cookies_str:
             cookies_str = first_page_data['cookies_str']
@@ -943,16 +956,11 @@ class OrderService:
 
         if first_page_data.get('error'):
             errors.append(first_page_data['error'])
-            return {
-                'total_fetched': total_fetched,
-                'new_inserted': new_inserted,
-                'updated': updated,
-                'failed': failed,
-                'errors': errors,
-            }
+            return sync_result()
 
         total_count = first_page_data.get('total_count', 0)
         total_pages = max(1, (total_count + self._XIANYU_ORDER_PAGE_SIZE - 1) // self._XIANYU_ORDER_PAGE_SIZE)
+        pages_expected = total_pages
         # max_pages 限制最大拉取页数（如待发货任务只拉首页）
         if max_pages is not None and max_pages > 0:
             total_pages = min(total_pages, max_pages)
@@ -986,11 +994,16 @@ class OrderService:
                     errors.append(page_data['error'])
                     break
 
+            pages_fetched += 1
             items = page_data.get('items', [])
             next_page = page_data.get('next_page', False)
 
             if not items:
                 logger.info(f"获取闲鱼订单: 第{page}/{total_pages}页无数据，结束获取")
+                if force_full_scan and total_count > (page - 1) * self._XIANYU_ORDER_PAGE_SIZE:
+                    errors.append(f"第{page}/{pages_expected}页无数据，全量同步未完成")
+                else:
+                    finished = True
                 break
 
             parsed_items = []
@@ -1064,22 +1077,23 @@ class OrderService:
 
             # 仅当本页全部订单已存在且无状态变更时才停止翻页；
             # 若有订单被更新（如退款导致状态变更），需继续翻页以免遗漏更早订单的状态变化。
-            if page_all_existing and page_updated == 0:
+            if page_all_existing and page_updated == 0 and not force_full_scan:
                 logger.info(f"获取闲鱼订单: 第{page}页订单已全部存在且无状态变更，停止继续获取更早页")
+                finished = True
                 break
 
-            if not next_page or page >= total_pages:
+            if page >= total_pages:
+                finished = not force_full_scan or page >= pages_expected
                 break
+            if not next_page and not force_full_scan:
+                finished = True
+                break
+            if not next_page and force_full_scan:
+                logger.warning(f"获取闲鱼订单: 第{page}页 nextPage=false，全量补单仍按 totalCount 继续翻页")
 
             await asyncio.sleep(1.5)
 
-        return {
-            'total_fetched': total_fetched,
-            'new_inserted': new_inserted,
-            'updated': updated,
-            'failed': failed,
-            'errors': errors,
-        }
+        return sync_result()
 
     async def _fetch_sold_orders_page(
         self, cookies_str: str, page: int,
@@ -1223,7 +1237,8 @@ class OrderService:
         
         module = res_json.get('data', {}).get('module', {})
         items = module.get('items', [])
-        next_page = module.get('nextPage', 'false') == 'true'
+        next_page_value = module.get('nextPage', False)
+        next_page = next_page_value is True or str(next_page_value).strip().lower() in {'true', '1'}
         total_count = int(module.get('totalCount', '0'))
         
         return {

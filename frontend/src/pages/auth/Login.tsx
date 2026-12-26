@@ -587,10 +587,12 @@ export function Login() {
           </div>
 
           {/* Footer */}
-          <SafeHtml
+          {authFooterAd['auth.footer_ad_html'].trim() && (
+            <SafeHtml
             html={authFooterAd['auth.footer_ad_html']}
             className="mt-6 text-center text-xs text-slate-400 dark:text-slate-500"
           />
+          )}
         </motion.div>
       </div>
       </div>

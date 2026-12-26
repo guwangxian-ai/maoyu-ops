@@ -13,7 +13,7 @@ from app.core.config import get_settings
 from app.mcp.permissions import scope_options
 
 SKILL_NAME = "xianyu-operations"
-SKILL_VERSION = "2026.11.14.1"
+SKILL_VERSION = "2026.12.26.1"
 # Shared by the public guide and MCP instructions so either entry carries the
 # same instance publishing convention. Full workflow stays in the Skill.
 LISTING_COPY_GUIDE = (
@@ -63,8 +63,21 @@ SELECTION_GUIDE = (
     "查询授权不包含自动跟卖、私信、购买或持续采集；遇平台验证交还用户，不换账号绕过。"
 )
 SKILL_ROOT = Path(__file__).resolve().parents[3] / "skills" / SKILL_NAME
+ORDER_AI_GUIDE = (
+    "订单补单：orders_fetch_xianyu_orders 与网页获取订单共用人工全量入口，按 totalCount 翻页；"
+    "不会因首页全为旧订单或 nextPage=false 提前停止。工具沿用 delivery:read 和原账号范围，不执行发货。"
+    "检查 data.scan_complete 和 account_results 中逐账号的 scan_complete、pages_fetched、pages_expected、failed、errors；"
+    "顶层 success 只代表接口返回，跳过、空异常页和部分失败不算完整补单。后台定时同步保留增量模式及原页数上限。"
+    "AI 上下文：同一所属用户、账号和会话读取最近30条日志，保留人工回复、交易提示及成功发送记录；"
+    "历史生成稿、发送失败或未知不能作为已发货证明。交易说明核对同一买家、商品和会话的本地订单，"
+    "本地状态仍不能代替实时平台付款/发货核验；未知时不推断已付款，已发货订单优先售后解答。"
+    "日志不可读时回退原基础历史，保留零优惠、人工暂停和既有 AI 配置；不新增模型调用或消息权限。"
+    "操作步骤见 Skill references/orders.md 与 references/accounts-replies.md。"
+)
 DELIVERY_TEXT_GUIDE = (
     "凭证后补发纯文字：固定文字卡券同时开启 use_no_logistics_form 与 send_text_after_form；"
+    "本项目虚拟商品默认开启文字副本，创建或复用卡券后回读两个开关。新建凭证文字卡券省略文字开关时默认开启，显式 false 可关闭。"
+    "已发货且没有文字记录的本单，可按补发授权调用 orders_send_delivery_text，使用原凭证及原买家会话，不能替换内容或收件人。"
     "平台凭证成功后向原订单买家发送文字，按账号+订单去重，不追发历史订单。"
     "orders_get_delivery_text 查询原内容及发送记录；orders_retry_delivery_text 仅重试明确失败，最多3次，"
     "不取新卡、不再次确认发货。pending 等待账号恢复，unknown/shipping_unknown 先核实且禁止盲目重发；"
@@ -150,7 +163,7 @@ def skill_bundle(base: str) -> bytes:
         "不要覆盖其他已安装技能或客户端配置；核对现有版本后再更新。\n\n"
         "已有客户端更新：重新下载并核验新包，替换同一实例的旧技能文件，保留私有凭证和运营回执；"
         "已安装的 Skill 不会自动更新。重新连接 MCP 或读取 mcp_capabilities，取得最新服务端使用说明。\n\n"
-        f"{LISTING_COPY_GUIDE}\n\n{LISTING_COMPLIANCE_GUIDE}\n\n{CATALOG_SYNC_GUIDE}\n\n{SELECTION_GUIDE}\n\n{CAPABILITY_GUIDE}\n\n{DELIVERY_TEXT_GUIDE}\n\n"
+        f"{LISTING_COPY_GUIDE}\n\n{LISTING_COMPLIANCE_GUIDE}\n\n{CATALOG_SYNC_GUIDE}\n\n{SELECTION_GUIDE}\n\n{CAPABILITY_GUIDE}\n\n{ORDER_AI_GUIDE}\n\n{DELIVERY_TEXT_GUIDE}\n\n"
         "原生 MCP 客户端：使用 xianyu-mcp.toml 或 xianyu-mcp.json 模板。"
         "通用 JSON 并非所有客户端的导入格式，应按客户端文档适配。"
         "Codex 的 XIANYU_MCP_TOKEN 必须能被启动该客户端的进程读取；首次配置后重新连接。\n\n"
@@ -253,6 +266,7 @@ def guide() -> str:
 {CATALOG_SYNC_GUIDE}
 {SELECTION_GUIDE}
 {CAPABILITY_GUIDE}
+{ORDER_AI_GUIDE}
 {DELIVERY_TEXT_GUIDE}
 项目全部能力与入口见 [能力索引]({base}/ai/skills/xianyu-operations/references/capabilities.md)。
 完整选品流程见 [选品与需求验证]({base}/ai/skills/xianyu-operations/references/selection.md)。

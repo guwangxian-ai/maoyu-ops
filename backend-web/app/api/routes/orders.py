@@ -181,7 +181,12 @@ async def fetch_xianyu_orders(
     account_service: AccountService = Depends(deps.get_account_service),
     order_service: OrderService = Depends(deps.get_order_service),
 ):
-    """获取闲鱼卖家订单并同步到数据库"""
+    """人工全量补单：按平台 totalCount 扫描全部分页，保留原有订单与发货记录。
+
+    MCP 与网页共用本入口；不因已存在的旧订单或 nextPage=false 提前停止。
+    返回 data.scan_complete 和逐账号 account_results；跳过、分页异常或处理失败
+    均不能当作完整同步。同步订单不发送卡券、不确认发货。
+    """
     owner_id, _ = resolve_owner_scope(current_user)
 
     if request.cookie_id:
@@ -205,6 +210,9 @@ async def fetch_xianyu_orders(
                 "failed": 0,
                 "accounts_processed": 0,
                 "errors": [],
+                "scan_mode": "full",
+                "scan_complete": False,
+                "account_results": [],
             },
         }
 
@@ -213,11 +221,13 @@ async def fetch_xianyu_orders(
     updated = 0
     failed = 0
     errors: list[str] = []
+    account_results: list[dict] = []
 
     for account in accounts:
         try:
             logger.info(f"开始同步闲鱼订单: account_id={account.account_id}")
-            result = await order_service.fetch_xianyu_orders(account)
+            result = await order_service.fetch_xianyu_orders(account, force_full_scan=True)
+            account_results.append({"account_id": account.account_id, **result})
             total_fetched += result.get("total_fetched", 0)
             new_inserted += result.get("new_inserted", 0)
             updated += result.get("updated", 0)
@@ -227,10 +237,12 @@ async def fetch_xianyu_orders(
         except Exception as e:
             logger.error(f"同步闲鱼订单失败: account_id={account.account_id}, error={e}")
             errors.append(f"{account.account_id}: {str(e)}")
+            account_results.append({"account_id": account.account_id, "scan_mode": "full", "scan_complete": False, "errors": [str(e)]})
 
+    scan_complete = bool(account_results) and all(row.get("scan_complete") is True for row in account_results)
     return {
         "success": True,
-        "message": f"同步完成，共处理 {len(accounts)} 个账号",
+        "message": f"{'全量同步完成' if scan_complete else '全量同步未完整完成，请检查逐账号结果'}，共处理 {len(accounts)} 个账号",
         "data": {
             "total_fetched": total_fetched,
             "new_inserted": new_inserted,
@@ -238,6 +250,9 @@ async def fetch_xianyu_orders(
             "failed": failed,
             "accounts_processed": len(accounts),
             "errors": errors,
+            "scan_mode": "full",
+            "scan_complete": scan_complete,
+            "account_results": account_results,
         },
     }
 
@@ -779,5 +794,21 @@ async def retry_delivery_text(
     try:
         data = await DeliveryTextService(order_service.session).retry(order.account_id, order.order_no, order.owner_id)
         return ApiResponse(success=True, message="已读取或更新文字发送队列，请查询本单发送记录", data=data)
+    except ValueError as exc:
+        return ApiResponse(success=False, message=str(exc))
+
+
+@router.post("/{order_no}/delivery-text/send")
+async def send_delivery_text(
+    order_no: str,
+    current_user: User = Depends(deps.get_current_active_user),
+    order_service: OrderService = Depends(deps.get_order_service),
+):
+    """补发已发货订单的原凭证文字；仅发送到原买家会话，保留已有发送状态。"""
+    order = await _delivery_text_order(order_no, current_user, order_service)
+    try:
+        data = await DeliveryTextService(order_service.session).queue_shipped_copy(
+            order.account_id, order.order_no, order.owner_id)
+        return ApiResponse(success=True, message="已读取或创建原凭证文字副本，请核对发送记录", data=data)
     except ValueError as exc:
         return ApiResponse(success=False, message=str(exc))

@@ -5,12 +5,14 @@ Unknown network outcomes are never automatically retried.
 """
 from datetime import timedelta
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 
 from common.models.card import Card
 from common.models.card_item_relation import CardItemRelation
 from common.models.delivery_text import DeliveryTextAttempt, DeliveryTextReceipt
+from common.models.auto_reply_message_log import XYAutoReplyMessageLog
 from common.models.xy_order import XYOrder
+from common.services.card_matcher import CardMatcher
 from common.utils.time_utils import get_beijing_now_naive
 
 PAID_STATES = {"pending_ship", "pending", "paid", "待发货"}
@@ -154,6 +156,60 @@ class DeliveryTextService:
             raise ValueError("仅可重试明确失败的文字发送（最多3次）；未知结果须先核实，不能重发")
         row.state, row.reason = "pending", None
         row.updated_at = row.next_attempt_at = get_beijing_now_naive().replace(microsecond=0)
+        await self.session.commit()
+        return self.summary(row)
+
+    async def queue_shipped_copy(self, account_id, order_no, owner_id):
+        """Queue a first copy of a saved shipping credential, without shipping again."""
+        order = (await self.session.execute(select(XYOrder).where(
+            XYOrder.account_id == account_id, XYOrder.order_no == order_no,
+            XYOrder.owner_id == owner_id
+        ).with_for_update().execution_options(populate_existing=True))).scalar_one_or_none()
+        if not order or order.status not in SHIPPED_STATES or order.card_only_delivered:
+            raise ValueError("仅可补发已发货或已完成订单的原凭证文字")
+        existing = (await self.session.execute(select(DeliveryTextReceipt).where(
+            DeliveryTextReceipt.account_id == account_id,
+            DeliveryTextReceipt.order_no == order_no,
+            DeliveryTextReceipt.owner_id == owner_id
+        ).with_for_update().execution_options(populate_existing=True))).scalar_one_or_none()
+        if existing:
+            return self.summary(existing)
+        if not order.amount or order.amount <= 0 or not order.item_id or not order.buyer_id:
+            raise ValueError("订单付款、商品或买家信息不完整")
+        chat_id = str(order.chat_id or "").removesuffix("@goofish")
+        content = str(order.delivery_content or "").strip()
+        if (not chat_id or not content or len(content) > 2000
+                or order.delivery_method not in {"auto", "manual", "scheduled"}):
+            raise ValueError("订单缺少可核验的原发货内容或会话")
+        cards = await CardMatcher(self.session).get_cards_by_item_id(
+            order.item_id, order.spec_name, order.spec_value)
+        matches = [card for card in cards if card.get("card_source") == "own"
+                   and card.get("user_id") == owner_id and card.get("type") == "text"
+                   and card.get("enabled") and card.get("use_no_logistics_form")
+                   and card.get("send_text_after_form")
+                   and str(card.get("text_content") or "").strip() == content]
+        if len(matches) != 1:
+            raise ValueError("原凭证与当前固定文字卡券无法唯一核对，请先核实本单发货内容")
+        prior_text = await self.session.scalar(select(XYAutoReplyMessageLog.id).where(
+            XYAutoReplyMessageLog.owner_id == owner_id,
+            XYAutoReplyMessageLog.account_id == account_id,
+            XYAutoReplyMessageLog.chat_id.in_([chat_id, chat_id + "@goofish"]),
+            XYAutoReplyMessageLog.created_at >= order.created_at,
+            XYAutoReplyMessageLog.send_status.in_(["success", "unknown", "timeout"]),
+            or_(XYAutoReplyMessageLog.reply_text.in_([content, content.replace("######", "\n")]),
+                XYAutoReplyMessageLog.source_message.in_([content, content.replace("######", "\n")]))
+        ).limit(1))
+        if prior_text is not None:
+            raise ValueError("聊天日志已有相同发货文字的发送或待核记录，请先确认，避免重复发送")
+        now = get_beijing_now_naive().replace(microsecond=0)
+        row = DeliveryTextReceipt(
+            owner_id=owner_id, account_id=account_id, order_no=order_no,
+            card_id=matches[0]["id"], item_id=order.item_id,
+            buyer_id=str(order.buyer_id), chat_id=chat_id, content=content,
+            state="pending", attempts=0, created_at=now, updated_at=now,
+            confirmed_at=now, next_attempt_at=now,
+        )
+        self.session.add(row)
         await self.session.commit()
         return self.summary(row)
 

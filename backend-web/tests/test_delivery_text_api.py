@@ -18,6 +18,12 @@ class DeliveryTextApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('body',retry.schema['properties'])
         self.assertIn('operation_id',retry.schema['required'])
         self.assertIn('confirm',retry.schema['required'])
+        send = tools['orders_send_delivery_text']
+        self.assertEqual(send.scope, 'delivery:orders:write')
+        self.assertFalse(send.readonly)
+        self.assertNotIn('body', send.schema['properties'])
+        self.assertIn('operation_id', send.schema['required'])
+        self.assertIn('confirm', send.schema['required'])
         fields=tools['cards_update_card'].schema['properties']['body']['properties']
         self.assertIn('send_text_after_form',fields)
 
@@ -25,7 +31,7 @@ class DeliveryTextApiTests(unittest.IsolatedAsyncioTestCase):
         service=SimpleNamespace(get_order_by_no=AsyncMock(return_value=SimpleNamespace(owner_id=2)))
         user=SimpleNamespace(id=1)
         with patch.object(orders,'resolve_owner_scope',return_value=(1,False)):
-            for action in (orders.get_delivery_text,orders.retry_delivery_text):
+            for action in (orders.get_delivery_text,orders.retry_delivery_text,orders.send_delivery_text):
                 with self.assertRaises(HTTPException) as ctx:await action('order',user,service)
                 self.assertEqual(ctx.exception.status_code,404)
 

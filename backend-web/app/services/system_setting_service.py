@@ -52,7 +52,7 @@ DEFAULT_DISCLAIMER_CONTENT = (
 
 DEFAULT_LOGIN_SYSTEM_TITLE = "闲鱼 AI 运营工作台"
 DEFAULT_LOGIN_SYSTEM_DESCRIPTION = "商品管理、AI 回复、网盘资料与卡券交付，支持 MCP 和 Skills 接入。"
-DEFAULT_AUTH_FOOTER_AD_HTML = "© 2026 划算云服务器 ·<a href=\"http://www.hsykj.com\" target=\"_BLANK\">www.hsykj.com</a>"
+DEFAULT_AUTH_FOOTER_AD_HTML = ""
 
 DEFAULT_SYSTEM_SETTINGS: dict[str, tuple[str, str | None]] = {
     "registration_enabled": ("false", "是否允许用户自助注册"),

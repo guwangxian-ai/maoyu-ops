@@ -139,3 +139,6 @@ export const updateOrderStatus = async (_id: string, _status: string): Promise<A
 
 export const retryDeliveryText = (orderNo: string): Promise<ApiResponse> =>
   post(`${ORDER_PREFIX}/${encodeURIComponent(orderNo)}/delivery-text/retry`)
+
+export const sendDeliveryText = (orderNo: string): Promise<ApiResponse> =>
+  post(`${ORDER_PREFIX}/${encodeURIComponent(orderNo)}/delivery-text/send`)

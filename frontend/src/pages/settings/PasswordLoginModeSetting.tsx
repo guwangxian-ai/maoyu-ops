@@ -202,18 +202,7 @@ export function PasswordLoginModeSetting({
       {remoteFieldsVisible && (
         <div className="mt-3 rounded-md border border-sky-200 bg-sky-50 px-3 py-2 text-sm text-sky-700 dark:border-sky-900/70 dark:bg-sky-950/30 dark:text-sky-300">
           <p>协议登录的滑块风控本项目自身已无法处理，将直接调用远程接口获取 x5sec 完成过滑块</p>
-          <p className="mt-1">
-            秘钥请到{' '}
-            <a
-              href="https://api.xianyushop.shop"
-              target="_blank"
-              rel="noreferrer"
-              className="font-medium underline underline-offset-2 hover:opacity-80"
-            >
-              https://api.xianyushop.shop
-            </a>{' '}
-            获取，使用接口列表中的“阿里滑块获取x5sec”接口
-          </p>
+          <p className="mt-1">填写你已配置的兼容远程接口地址和密钥，接口需支持获取 x5sec。</p>
         </div>
       )}
 
@@ -230,7 +219,7 @@ export function PasswordLoginModeSetting({
                 disabled={saving || testing}
                 required
                 onChange={(event) => setRemoteUrlValue(event.target.value)}
-                placeholder="https://api.xianyushop.shop/api/external/invoke"
+                placeholder="https://example.com/api/external/invoke"
                 className="input-ios"
               />
             </div>

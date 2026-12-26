@@ -209,10 +209,15 @@ mcp_upload_file / HTTP 上传
 
 ## 凭证后的文字消息
 
-`cards_create_card/cards_update_card` 的 `send_text_after_form` 默认为 false，仅可与固定文字卡券及 `use_no_logistics_form=true` 合用。`orders_get_delivery_text` 返回持久化订单副本与尝试记录（delivery:read）；`orders_retry_delivery_text` 使用 delivery:orders:write、稳定 operation_id 和 confirm，只排队明确失败记录，最多3次。成功、处理中或待发送返回原状态；未知结果拒绝重发。详见 [Skill 订单流程](../skills/xianyu-operations/references/orders.md#凭证发货后补发纯文字)。
+固定文字卡券新建或批量创建时，选择 `use_no_logistics_form=true` 且省略 `send_text_after_form` 将默认开启文字副本。显式 `false` 可以关闭，编辑时省略该字段保留现值。`orders_get_delivery_text` 返回持久化订单副本与尝试记录。已发货且没有文字记录的订单可用 `orders_send_delivery_text` 创建原凭证文字副本，后端核对保存内容、唯一自有卡券与原买家会话，沿用 delivery:orders:write、稳定 operation_id 和 confirm。已有文字记录返回原状态。`orders_retry_delivery_text` 只排队明确失败记录，最多 3 次。未知结果须核实原回执。详见 [Skill 订单流程](../skills/xianyu-operations/references/orders.md#凭证发货后补发纯文字)。
 
 ## 卡券关联的轻量商品选择（2026.11.14.1）
 
 `items_get_selectable_items_paginated` 对应 `GET /api/v1/items/selectable/paginated`，使用既有 `xianyu:read`。query 支持 page（从 1 起）、page_size（1–100）、keyword（商品名称或 ID，最长 255）。响应 data 内包含 list/total/page/page_size/total_pages/has_more；商品仅返回 item_id/title/price，不读取详情、卡券或回复正文。归属由现有登录用户解析，不能通过参数选择其他用户。
 
 该接口读取本站记录，不能替代平台商品同步和在售核验。旧实例没有该工具时使用既有 `items_list_items_paginated`，以实际 schema 为准。通知事件分类通过现有后台管理入口配置，本轮没有向 MCP 开放通知渠道凭证或管理员注册设置。
+## 2026.12.26 订单补单与 AI 上下文补充
+
+`orders_fetch_xianyu_orders` 保留 `delivery:read` 和现有参数，网页与 MCP 的人工获取入口均按平台 `totalCount` 做全量补单。读取返回的 `data.scan_complete` 及 `account_results`，逐账号检查预期/实际页数、失败数和错误；顶层 `success` 不是完整补单证明。后台定时同步保留增量模式，卡券、订单发货与原文字副本接口保持不变。
+
+AI 回复在同一所属用户、账号、会话内补充有界日志历史；同一买家和商品关联的本地订单提供交易说明，未确认状态不从聊天文字推定付款。历史生成稿及失败/未知发送不冒充成功，实际业务动作仍核对平台与原回执。初始化提示、公开接入说明和 Skill `2026.12.26.1` 包含相同操作边界；本轮不新增工具、权限或模型调用。

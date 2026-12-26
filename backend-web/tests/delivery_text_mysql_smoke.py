@@ -15,8 +15,10 @@ from common.models.card import Card
 from common.models.card_item_relation import CardItemRelation
 from common.models.xy_order import XYOrder
 from common.models.delivery_text import DeliveryTextReceipt, DeliveryTextAttempt
+from common.models.auto_reply_message_log import XYAutoReplyMessageLog
 from common.db.delivery_text_schema import ensure_delivery_text_schema
 from common.services.delivery_text_service import DeliveryTextService, get_beijing_now_naive
+from app.services.card_service import CardService
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location('delivery_text_worker', ROOT/'websocket/app/services/xianyu/delivery_text.py')
@@ -33,7 +35,7 @@ async def main():
     checks = []
     async def fixture(status='paid', enabled=True, amount=3, buyer='buyer'):
         async with factory() as s:
-            for model in (DeliveryTextAttempt, DeliveryTextReceipt, CardItemRelation, XYOrder, Card):
+            for model in (DeliveryTextAttempt, DeliveryTextReceipt, XYAutoReplyMessageLog, CardItemRelation, XYOrder, Card):
                 await s.execute(delete(model))
             s.add(Card(id=1, user_id=1, item_id='item', name='fixture', type='text', enabled=enabled,
                        text_content=CONTENT, use_no_logistics_form=True, send_text_after_form=True, delivery_count=0))
@@ -74,7 +76,7 @@ async def main():
         return p
     try:
         async with engine.begin() as c:
-            for model in (Card, CardItemRelation, XYOrder):
+            for model in (Card, CardItemRelation, XYOrder, XYAutoReplyMessageLog):
                 await c.run_sync(lambda sync,m=model: m.__table__.create(sync,checkfirst=True))
             await ensure_delivery_text_schema(c);await ensure_delivery_text_schema(c)
         checks.append('mysql idempotent schema')
@@ -185,6 +187,75 @@ async def main():
             else:raise AssertionError('unproven credential accepted')
             assert not p.calls and not p.tasks and (await read())['state']=='shipping_unknown'
         checks.append('confirmation failure/already shipped do not send fresh content')
+        async def shipped_fixture():
+            await fixture('shipped')
+            async with factory() as s:
+                await s.execute(update(XYOrder).where(XYOrder.id == 1).values(
+                    delivery_method='auto', delivery_content=CONTENT))
+                await s.commit()
+        async def queue_copy():
+            async with factory() as s:
+                await s.get(XYOrder, 1)  # HTTP authorization has already read the order.
+                return await DeliveryTextService(s).queue_shipped_copy('account', 'order', 1)
+        await shipped_fixture()
+        queued = await asyncio.gather(*(queue_copy() for _ in range(8)))
+        assert all(result['state'] == 'pending' for result in queued)
+        async with factory() as s:
+            assert await s.scalar(select(func.count()).select_from(DeliveryTextReceipt)) == 1
+            assert await s.scalar(select(Card.delivery_count).where(Card.id == 1)) == 0
+            rid = await s.scalar(select(DeliveryTextReceipt.id))
+        p = parent()
+        await worker.dispatch_receipt(rid, p, ack_timeout=.05)
+        assert len(p.calls) == 1 and p.calls[0][:3] == ('chat', 'buyer', CONTENT)
+        assert (await queue_copy())['state'] == 'success'
+        p.auto_delivery_handler.auto_confirm.assert_not_awaited()
+        checks.append('historical credential: eight concurrent requests -> one original-text message, no new shipping or card consumption')
+        await shipped_fixture()
+        async with factory() as s:
+            await s.execute(update(Card).where(Card.id == 1).values(text_content='a newer link'))
+            await s.commit()
+        try: await queue_copy()
+        except ValueError: pass
+        else: raise AssertionError('historical content was replaced')
+        checks.append('historical content must match one enabled own credential card')
+        await shipped_fixture()
+        async with factory() as s:
+            s.add(XYAutoReplyMessageLog(owner_id=1, account_id='account', chat_id='chat',
+                sender_user_id='account', source_message=CONTENT, decision_reason='self_message',
+                process_status='skipped', send_status='unknown'))
+            await s.commit()
+        try: await queue_copy()
+        except ValueError: pass
+        else: raise AssertionError('previous identical chat message was sent again')
+        checks.append('prior same-content chat message prevents historical-copy duplication')
+        for status in ('paid', 'refunded', 'closed'):
+            await shipped_fixture()
+            async with factory() as s:
+                await s.execute(update(XYOrder).where(XYOrder.id == 1).values(status=status))
+                await s.commit()
+            try: await queue_copy()
+            except ValueError: pass
+            else: raise AssertionError('ineligible historical order: ' + status)
+        checks.append('historical copy rejects unshipped/refunded/closed orders')
+        await fixture()
+        async with factory() as s:
+            service = CardService(s)
+            default_id = await service.create_card(user_id=1, name='default-form', card_type='text',
+                text_content=CONTENT, use_no_logistics_form=True)
+            off_id = await service.create_card(user_id=1, name='explicit-off', card_type='text',
+                text_content=CONTENT, use_no_logistics_form=True, send_text_after_form=False)
+            chat_id = await service.create_card(user_id=1, name='normal-chat', card_type='text',
+                text_content=CONTENT)
+            assert (await s.get(Card, default_id)).send_text_after_form is True
+            assert (await s.get(Card, off_id)).send_text_after_form is False
+            assert (await s.get(Card, chat_id)).send_text_after_form is False
+            batch = await service.batch_save_and_bind(user_id=1, item_ids=['item'], name='batch-form',
+                card_type='text', text_content=CONTENT, use_no_logistics_form=True)
+            assert (await s.get(Card, batch['card_id'])).send_text_after_form is True
+            await service.update_card(default_id, 1, send_text_after_form=False)
+            await service.update_card(default_id, 1, name='edited-name')
+            assert (await s.get(Card, default_id)).send_text_after_form is False
+        checks.append('new credential cards enable text by default; explicit off and existing settings survive edits')
         print(json.dumps({'passed':True,'checks':checks,'checks_count':len(checks),'concurrent_prepare_send_ms':concurrency_ms,
                           'real_mysql':True,'platform_simulated':True,'production_data':False}))
     finally:await engine.dispose()

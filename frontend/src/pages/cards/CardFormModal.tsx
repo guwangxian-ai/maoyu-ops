@@ -134,7 +134,7 @@ export const emptyCardFormData: CardFormData = {
   imageUrls: [],
   delaySeconds: 0,
   useNoLogisticsForm: false,
-  sendTextAfterForm: false,
+  sendTextAfterForm: true,
   price: '',
   isDockable: false,
   feePayer: '',
